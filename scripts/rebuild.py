@@ -50,26 +50,6 @@ def main():
     print(f"Bundled {len(pak_bytes)} bytes at assets/embedded-data/main.pak")
 
     # Make the Android app/activity resizable. This does not alter native rendering.
-    manifest = decoded / "AndroidManifest.xml"
-    tree = ET.parse(manifest)
-    root = tree.getroot()
-    app = root.find("application")
-    if app is not None:
-        app.set(ANDROID + "resizeableActivity", "true")
-    for activity in root.iter():
-        if activity.tag.endswith("activity") or activity.tag.endswith("activity-alias"):
-            activity.attrib.pop(ANDROID + "screenOrientation", None)
-    # Declare broad screen compatibility.
-    supports = root.find("supports-screens")
-    if supports is None:
-        supports = ET.Element("supports-screens")
-        # Insert before application (after uses-sdk/permissions is acceptable).
-        idx = list(root).index(app) if app is not None else len(root)
-        root.insert(idx, supports)
-    for attr in ("smallScreens", "normalScreens", "largeScreens", "xlargeScreens", "anyDensity"):
-        supports.set(ANDROID + attr, "true")
-    tree.write(manifest, encoding="utf-8", xml_declaration=True)
-
     unsigned = DIST / "unsigned.apk"
     if unsigned.exists():
         unsigned.unlink()
