@@ -1,0 +1,64 @@
+name: Rebuild Bejeweled 3 APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      apk_url:
+        description: Direct download URL for the original APK
+        required: true
+        type: string
+      data_url:
+        description: Direct download URL for files.zip (contains main.pak)
+        required: true
+        type: string
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Install Android build tools and Apktool
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y wget curl unzip
+          wget -q https://github.com/iBotPeaches/Apktool/releases/download/v2.10.0/apktool_2.10.0.jar -O "$RUNNER_TEMP/apktool.jar"
+          printf '#!/bin/sh\nexec java -jar "%s" "$@"\n' "$RUNNER_TEMP/apktool.jar" | sudo tee /usr/local/bin/apktool >/dev/null
+          sudo chmod +x /usr/local/bin/apktool
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0" "platform-tools"
+          echo "$ANDROID_HOME/build-tools/35.0.0" >> "$GITHUB_PATH"
+      - name: Download original files
+        env:
+          APK_URL: ${{ inputs.apk_url }}
+          DATA_URL: ${{ inputs.data_url }}
+        run: |
+          mkdir -p input
+          curl -fL --retry 3 "$APK_URL" -o input/original.apk
+          curl -fL --retry 3 "$DATA_URL" -o input/files.zip
+          ls -lh input
+      - name: Rebuild APK
+        run: python scripts/rebuild.py
+      - name: Generate signing key and sign
+        run: |
+          keytool -genkeypair -v -keystore "$RUNNER_TEMP/bejeweled3-test.jks" \
+            -storepass android -keypass android -alias bejeweled3 \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Bejeweled 3 Rebuild, OU=Local, O=Local, L=Local, S=Local, C=US"
+          apksigner sign --ks "$RUNNER_TEMP/bejeweled3-test.jks" \
+            --ks-pass pass:android --key-pass pass:android \
+            --out dist/bejeweled3-rebuilt.apk dist/unsigned.apk
+          apksigner verify --verbose dist/bejeweled3-rebuilt.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bejeweled3-rebuilt-apk
+          path: dist/bejeweled3-rebuilt.apk
+          if-no-files-found: error
+          retention-days: 14
