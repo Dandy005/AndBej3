@@ -1,0 +1,112 @@
+name: Build cleaned Bejeweled 3 APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      apk_url:
+        description: Direct download URL of bejeweled3-rebuilt.apk (GitHub Release asset recommended)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK tools
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android build tools
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "build-tools;35.0.0" "platforms;android-35"
+
+      - name: Download input APK
+        env:
+          APK_URL: ${{ inputs.apk_url }}
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 4 --retry-all-errors --connect-timeout 30 \
+            "$APK_URL" -o input.apk
+          test -s input.apk
+          unzip -t input.apk >/dev/null
+          python3 - <<'PY'
+          import zipfile
+          with zipfile.ZipFile("input.apk") as z:
+              names = set(z.namelist())
+              assert "AndroidManifest.xml" in names, "Input must be the APK itself, not the outer ZIP"
+              assert "assets/embedded-data/main.pak" in names, "Expected embedded main.pak is missing"
+          PY
+          echo "Input APK verified."
+
+      - name: Download Apktool
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 4 \
+            https://github.com/iBotPeaches/Apktool/releases/download/v2.10.0/apktool_2.10.0.jar \
+            -o apktool.jar
+
+      - name: Decode, clean SDKs, and add embedded-data bootstrap
+        run: |
+          set -euo pipefail
+          java -jar apktool.jar d -f input.apk -o decoded
+          python3 scripts/clean_and_bootstrap.py --decoded decoded
+
+      - name: Rebuild APK
+        run: |
+          set -euo pipefail
+          java -jar apktool.jar b decoded -f -o unsigned.apk
+
+      - name: Align and sign APK
+        env:
+          SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          BUILD_TOOLS="${ANDROID_HOME}/build-tools/35.0.0"
+          "$BUILD_TOOLS/zipalign" -f -p 4 unsigned.apk aligned.apk
+
+          if [ -n "${SIGNING_KEYSTORE_BASE64:-}" ]; then
+            echo "$SIGNING_KEYSTORE_BASE64" | base64 --decode > signing.jks
+            STORE_PASS="${SIGNING_STORE_PASSWORD:?Set SIGNING_STORE_PASSWORD}"
+            KEY_ALIAS="${SIGNING_KEY_ALIAS:-bejeweled3}"
+            KEY_PASS="${SIGNING_KEY_PASSWORD:-$STORE_PASS}"
+          else
+            echo "No persistent signing key configured; generating a temporary key for this build."
+            STORE_PASS="temporary-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+            KEY_PASS="$STORE_PASS"
+            KEY_ALIAS="bejeweled3"
+            keytool -genkeypair -v -keystore signing.jks -storepass "$STORE_PASS" \
+              -keypass "$KEY_PASS" -alias "$KEY_ALIAS" -keyalg RSA -keysize 2048 \
+              -validity 10000 -dname "CN=Bejeweled3 Local Build, OU=Android, O=Local, L=NA, S=NA, C=SK"
+          fi
+
+          "$BUILD_TOOLS/apksigner" sign --ks signing.jks --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass "pass:$STORE_PASS" --key-pass "pass:$KEY_PASS" \
+            --out bejeweled3-clean-signed.apk aligned.apk
+          "$BUILD_TOOLS/apksigner" verify --verbose bejeweled3-clean-signed.apk
+          sha256sum bejeweled3-clean-signed.apk
+          python3 scripts/verify_apk.py bejeweled3-clean-signed.apk
+
+      - name: Upload signed APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: bejeweled3-clean-signed-apk
+          path: bejeweled3-clean-signed.apk
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
