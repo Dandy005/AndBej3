@@ -1,5 +1,5 @@
-input/*
-!input/.gitkeep
-work/
-dist/
+input.apk
+decoded/
+*.apk
 *.jks
+*.keystore
